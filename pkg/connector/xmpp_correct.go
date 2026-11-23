@@ -87,7 +87,7 @@ type correctionEnv interface {
 	// bodyText is the Matrix text for the corrected body (reply fallback handling).
 	bodyText(ctx context.Context, portal *bridgev2.Portal, c correction) string
 	// applyMentions adds Matrix mentions (formatted body, m.mentions) for the corrected text to content.
-	applyMentions(portal *bridgev2.Portal, content *event.MessageEventContent, c correction)
+	applyMentions(ctx context.Context, portal *bridgev2.Portal, content *event.MessageEventContent, c correction)
 	log(ctx context.Context) *zerolog.Logger
 }
 
@@ -238,7 +238,7 @@ func convertCorrection(ctx context.Context, env correctionEnv, st *correctionSta
 	}
 	st.converted = true
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: text}
-	env.applyMentions(portal, content, c)
+	env.applyMentions(ctx, portal, content, c)
 	return &bridgev2.ConvertedEdit{ModifiedParts: []*bridgev2.ConvertedEditPart{{
 		Part:    existing[0],
 		Type:    event.EventMessage,
@@ -296,11 +296,11 @@ func (e xmppCorrectionEnv) bodyText(ctx context.Context, portal *bridgev2.Portal
 	return text
 }
 
-func (e xmppCorrectionEnv) applyMentions(portal *bridgev2.Portal, content *event.MessageEventContent, c correction) {
+func (e xmppCorrectionEnv) applyMentions(ctx context.Context, portal *bridgev2.Portal, content *event.MessageEventContent, c correction) {
 	key := portal.PortalKey
 	// A corrected message is "ours" when the stored sender id is our login (own echo/carbon).
 	fromMe := c.senderID == string(e.x.loginID)
-	e.x.applyInboundMentions(portal, content, c.body, c.replyFallback, c.mentions, fromMe, refIsMUCFor(c.claim.groupchat, portal, key))
+	e.x.applyInboundMentions(ctx, portal, content, c.body, c.replyFallback, c.mentions, fromMe, refIsMUCFor(c.claim.groupchat, portal, key))
 }
 
 func (e xmppCorrectionEnv) log(ctx context.Context) *zerolog.Logger { return e.x.logFor(ctx) }

@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func newMentionTestClient() (*xmppClient, *bridgev2.Portal) {
 // mentionContent runs applyInboundMentions on a MUC message.
 func mentionContent(x *xmppClient, p *bridgev2.Portal, body string, refs []mentionRef, fromMe bool) *event.MessageEventContent {
 	c := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
-	x.applyInboundMentions(p, c, body, replyFallback{}, refs, fromMe, true)
+	x.applyInboundMentions(context.Background(), p, c, body, replyFallback{}, refs, fromMe, true)
 	return c
 }
 
@@ -115,10 +116,10 @@ func TestRefToOwnOccupantAndGhost(t *testing.T) {
 // TestRefRangesRejected covers out-of-range, empty and overlapping references.
 func TestRefRangesRejected(t *testing.T) {
 	m := id.UserID("@u:example.org")
-	if f, u := buildInboundMentions("abc", []mentionRange{{0, 9, m}, {2, 2, m}, {-1, 2, m}}, "", "", nil); f != "" || u != nil {
+	if f, u := buildInboundMentions("abc", []mentionRange{{0, 9, m}, {2, 2, m}, {-1, 2, m}}, "", "", nil, nil); f != "" || u != nil {
 		t.Fatalf("out of range accepted: %q %v", f, u)
 	}
-	f, u := buildInboundMentions("abcdef", []mentionRange{{0, 3, m}, {2, 5, "@v:example.org"}}, "", "", nil)
+	f, u := buildInboundMentions("abcdef", []mentionRange{{0, 3, m}, {2, 5, "@v:example.org"}}, "", "", nil, nil)
 	if want := `<a href="https://matrix.to/#/@u:example.org">abc</a>def`; f != want || len(u) != 1 {
 		t.Fatalf("overlap: %q %v", f, u)
 	}
@@ -203,7 +204,7 @@ func TestMentionFallbackShift(t *testing.T) {
 	// Through applyInboundMentions: the pill covers "bob" in the stripped text.
 	x, p := newMentionTestClient()
 	c := &event.MessageEventContent{MsgType: event.MsgText, Body: text}
-	x.applyInboundMentions(p, c, orig, fb, []mentionRef{{12, 15, "xmpp:room@muc.example.com/bob"}}, false, true)
+	x.applyInboundMentions(context.Background(), p, c, orig, fb, []mentionRef{{12, 15, "xmpp:room@muc.example.com/bob"}}, false, true)
 	if !strings.HasPrefix(c.FormattedBody, `hi <a href=`) || !strings.HasSuffix(c.FormattedBody, `>bob</a>`) {
 		t.Fatalf("got %q", c.FormattedBody)
 	}
@@ -227,7 +228,7 @@ func TestDMMentionOnlyOwnJID(t *testing.T) {
 	x, p := newMentionTestClient()
 	p.ID = "bob@example.com"
 	c := &event.MessageEventContent{MsgType: event.MsgText, Body: "hi me alice"}
-	x.applyInboundMentions(p, c, c.Body, replyFallback{}, []mentionRef{{3, 5, "xmpp:me@example.com"}}, false, false)
+	x.applyInboundMentions(context.Background(), p, c, c.Body, replyFallback{}, []mentionRef{{3, 5, "xmpp:me@example.com"}}, false, false)
 	if c.Mentions == nil || len(c.Mentions.UserIDs) != 1 || !strings.Contains(c.FormattedBody, ">me</a> alice") {
 		t.Fatalf("got %+v", c)
 	}

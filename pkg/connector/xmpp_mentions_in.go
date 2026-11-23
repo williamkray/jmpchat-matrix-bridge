@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"context"
 	"encoding/xml"
 	"html"
 	"net/url"
@@ -140,9 +141,10 @@ func isMentionWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDi
 // usable, the nick heuristics into an HTML formatted body and the mentioned user IDs. refs outside the
 // text, empty or overlapping are dropped. Heuristics: the leading "nick: " / "nick, " addressing of a
 // seen occupant (leadingNick resolves an exact nick) and every whole-word, case-insensitive occurrence
-// of ownNick (pill to ownMXID; skipped when ownNick or ownMXID is empty). It returns "" and nil when
-// nothing is mentioned; the caller keeps the content unchanged then.
-func buildInboundMentions(text string, refs []mentionRange, ownNick string, ownMXID id.UserID, leadingNick func(nick string) (id.UserID, bool)) (string, []id.UserID) {
+// of ownNick (pill to ownMXID; skipped when ownNick or ownMXID is empty). links (xmpp: URIs mapped to
+// users) are added where they overlap no mention; they become pills too but never mentioned users. It
+// returns "" and nil when there is neither a mention nor a link; the caller keeps the content unchanged.
+func buildInboundMentions(text string, refs []mentionRange, ownNick string, ownMXID id.UserID, leadingNick func(nick string) (id.UserID, bool), links []mentionRange) (string, []id.UserID) {
 	runes := []rune(text)
 	ranges := validMentionRanges(refs, len(runes))
 	if len(ranges) == 0 && len(runes) <= maxMentionHeuristicRunes {
@@ -158,6 +160,14 @@ func buildInboundMentions(text string, refs []mentionRange, ownNick string, ownM
 		}
 		sort.Slice(ranges, func(i, j int) bool { return ranges[i].begin < ranges[j].begin })
 	}
+	isLink := map[int]bool{}
+	for _, l := range validMentionRanges(links, len(runes)) {
+		if !overlapsAny(ranges, l) {
+			ranges = append(ranges, l)
+			isLink[l.begin] = true
+		}
+	}
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].begin < ranges[j].begin })
 	if len(ranges) == 0 {
 		return "", nil
 	}
@@ -171,7 +181,7 @@ func buildInboundMentions(text string, refs []mentionRange, ownNick string, ownM
 		sb.WriteString(escapeMentionText(string(runes[r.begin:r.end])))
 		sb.WriteString("</a>")
 		pos = r.end
-		if !seen[r.mxid] {
+		if !isLink[r.begin] && !seen[r.mxid] {
 			seen[r.mxid] = true
 			users = append(users, r.mxid)
 		}
@@ -282,9 +292,10 @@ func (x *xmppClient) ownMXID() id.UserID {
 // applyInboundMentions adds Matrix mentions to a text content built from the XMPP body orig: refs are
 // the XEP-0372 references of orig (fb is its reply fallback range), fromMe says the message was sent by
 // the bridged user (never self-mentioned), isMUC enables occupant mentions and the nick heuristics. In
-// a one-to-one chat only a reference to our own JID is honoured. Content without a mention is left
-// untouched (no Format, FormattedBody or Mentions).
-func (x *xmppClient) applyInboundMentions(portal *bridgev2.Portal, content *event.MessageEventContent, orig string, fb replyFallback, refs []mentionRef, fromMe, isMUC bool) {
+// a one-to-one chat only a reference to our own JID is honoured. xmpp: URIs naming a contact become
+// links to its ghost (xmppLinkRanges; pills without m.mentions). Content with neither is left untouched
+// (no Format, FormattedBody or Mentions); Mentions is only set when someone is mentioned.
+func (x *xmppClient) applyInboundMentions(ctx context.Context, portal *bridgev2.Portal, content *event.MessageEventContent, orig string, fb replyFallback, refs []mentionRef, fromMe, isMUC bool) {
 	if portal == nil || content == nil || content.Body == "" {
 		return
 	}
@@ -321,13 +332,16 @@ func (x *xmppClient) applyInboundMentions(portal *bridgev2.Portal, content *even
 	} else {
 		ownNick = ""
 	}
-	formatted, users := buildInboundMentions(content.Body, resolved, ownNick, ownMXID, leading)
-	if len(users) == 0 {
+	links := x.xmppLinkRanges(ctx, portal, content.Body)
+	formatted, users := buildInboundMentions(content.Body, resolved, ownNick, ownMXID, leading, links)
+	if formatted == "" {
 		return
 	}
 	content.Format = event.FormatHTML
 	content.FormattedBody = formatted
-	content.Mentions = &event.Mentions{UserIDs: users}
+	if len(users) > 0 {
+		content.Mentions = &event.Mentions{UserIDs: users}
+	}
 }
 
 // resolveMentionURI maps a reference uri to a Matrix user: our own occupant JID or bare login JID is

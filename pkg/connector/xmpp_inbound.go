@@ -1577,7 +1577,7 @@ func (m *jabberRemoteMessage) convertMessage(ctx context.Context, portal *bridge
 	bodyText, replyTarget := textForBody(ctx, m.x, m.portalKey, m.refIsMUC(portal), m.body, m.replyID, m.replyFallback)
 
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: bodyText}
-	m.x.applyInboundMentions(portal, content, m.body, m.replyFallback, m.mentions, m.sender.IsFromMe, m.refIsMUC(portal))
+	m.x.applyInboundMentions(ctx, portal, content, m.body, m.replyFallback, m.mentions, m.sender.IsFromMe, m.refIsMUC(portal))
 	part := &bridgev2.ConvertedMessagePart{
 		Type:    event.EventMessage,
 		Content: content,

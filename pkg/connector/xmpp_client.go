@@ -51,11 +51,13 @@ type xmppClient struct {
 	parseGhostHook func(id.UserID) (networkid.UserID, bool)
 	// formatGhostHook, when set (tests only), replaces the Matrix connector's FormatGhostMXID for inbound mentions.
 	formatGhostHook func(networkid.UserID) id.UserID
-	loginID         networkid.UserLoginID
-	meta            *JabberLoginMeta
-	log             zerolog.Logger
-	login           *bridgev2.UserLogin
-	conn            *JabberConnector
+	// ensureLinkGhostHook, when set (tests only), replaces the ghost lookup/registration for xmpp: links.
+	ensureLinkGhostHook func(networkid.UserID)
+	loginID             networkid.UserLoginID
+	meta                *JabberLoginMeta
+	log                 zerolog.Logger
+	login               *bridgev2.UserLogin
+	conn                *JabberConnector
 	// ensureMUCGhostHook, when set (tests only), replaces the MUC ghost lookup run from PreHandle.
 	ensureMUCGhostHook func(ctx context.Context, occupant string)
 	// queueHook, when set (tests only), receives remote events instead of the bridgev2 queue.
