@@ -1033,7 +1033,7 @@ func (x *xmppClient) handlePresence(t xmlstream.TokenReadEncoder, start *xml.Sta
 		if !hasConflict {
 			if ourNick != "" {
 				// An error bounced from our own occupant JID: the room no longer has us (memory only).
-				x.noteOwnMUCExit(roomBare, fromJID.String(), info, "presence error")
+				x.noteOwnMUCExit(roomBare, fromJID.String(), info, info.errCondition)
 			}
 			// A refusal of a join in flight is logged and retried or reported (muc_join_health.go).
 			x.onMUCJoinError(roomBare, ourNick, info.errType, info.errCondition)
@@ -1067,13 +1067,14 @@ func (x *xmppClient) handlePresence(t xmlstream.TokenReadEncoder, start *xml.Sta
 		return nil
 	}
 	// Our own occupant became unavailable without a rename: kicked (307), banned (301), removed by an
-	// affiliation change (321) or members-only switch (322), room shutdown (332) or destroyed. Forget the
-	// occupant JID so the next send or view joins again instead of assuming we are still in.
+	// affiliation change (321) or members-only switch (322), room shutdown (332), removed because of an
+	// error (333) or destroyed. Forget the occupant JID; removals nobody chose re-join automatically
+	// (muc_exit.go), the others on the next send or view.
 	if typeVal == "unavailable" {
 		if info.hasStatus("303") {
 			return nil // a rename without a usable new nick: we are still in, under a name we cannot follow
 		}
-		x.noteOwnMUCExit(roomBare, fromJID.String(), info, "unavailable")
+		x.noteOwnMUCExit(roomBare, fromJID.String(), info, "")
 		return nil
 	}
 	x.mucPendingJoinMu.Lock()

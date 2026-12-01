@@ -104,6 +104,8 @@ type xmppClient struct {
 	// mucJoinWant: rooms this session sent a join for and still wants to be in until confirmed
 	// (muc_join_health.go); guarded by mucPendingJoinMu.
 	mucJoinWant map[string]*mucJoinWant
+	// mucExitHist: per-room removal history of this session (muc_exit.go), guarded by mucPendingJoinMu.
+	mucExitHist map[string]*mucExitHist
 	// mucNickChanges: nick change in flight per room (muc_nick_change.go); guarded by mucPendingJoinMu.
 	mucNickChanges map[string]*mucNickChange
 	// mucPastOwn: occupant JIDs we held earlier this session per room (newest last, max mucPastOwnMax);
@@ -2014,15 +2016,26 @@ func (x *xmppClient) leaveMUC(ctx context.Context, roomJIDStr string) error {
 	if err != nil {
 		return fmt.Errorf("MUC JID with resource: %w", err)
 	}
+	// Forget the occupant JID before sending, so the room's answer (unavailable + 110) is not taken for
+	// a removal that would be re-joined automatically (muc_exit.go). Restored when the send fails.
+	x.mucOurOccupantJIDMu.Lock()
+	held := x.mucOurOccupantJID[roomJIDStr]
+	delete(x.mucOurOccupantJID, roomJIDStr)
+	x.mucOurOccupantJIDMu.Unlock()
 	p := stanza.Presence{To: toJID, Type: stanza.PresenceType("unavailable")}.Wrap(nil)
 	if err := sess.Send(ctx, p); err != nil {
+		if held != "" {
+			x.mucOurOccupantJIDMu.Lock()
+			if x.mucOurOccupantJID == nil {
+				x.mucOurOccupantJID = make(map[string]string)
+			}
+			if x.mucOurOccupantJID[roomJIDStr] == "" {
+				x.mucOurOccupantJID[roomJIDStr] = held
+			}
+			x.mucOurOccupantJIDMu.Unlock()
+		}
 		return fmt.Errorf("send MUC leave presence: %w", err)
 	}
-	x.mucOurOccupantJIDMu.Lock()
-	if x.mucOurOccupantJID != nil {
-		delete(x.mucOurOccupantJID, roomJIDStr)
-	}
-	x.mucOurOccupantJIDMu.Unlock()
 	// A join still pending must not record an occupant JID (or write a bookmark) after this leave.
 	x.dropMUCJoinTrack(roomJIDStr)
 	x.dropMUCJoinWant(roomJIDStr)

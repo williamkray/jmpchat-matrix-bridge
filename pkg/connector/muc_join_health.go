@@ -33,11 +33,13 @@ const mucSelfPingPerTick = 5
 // mucJoinWant is a room this session sent a join for and still wants to be in (xmppClient.mucJoinWant,
 // guarded by mucPendingJoinMu).
 type mucJoinWant struct {
-	attempts      int       // join presences sent without a confirmation (1 after the first send)
-	deadline      time.Time // when the watchdog re-sends the join if still unconfirmed
-	nickOverride  string    // nickOverride of the original joinMUCNick call ("" = nick choice)
-	writeBookmark bool      // the join command: retries keep the bookmark write
-	noticed       bool      // the "still trying" notice was posted
+	attempts         int       // join presences sent without a confirmation (1 after the first send)
+	deadline         time.Time // when the watchdog re-sends the join if still unconfirmed
+	nickOverride     string    // nickOverride of the original joinMUCNick call ("" = nick choice)
+	writeBookmark    bool      // the join command: retries keep the bookmark write
+	noticed          bool      // the "still trying" notice was posted
+	afterExit        bool      // scheduled by a removal of our occupant (muc_exit.go); attempts starts at 0
+	rejoinNoticeOwed bool      // the removal posted a notice: confirmation posts "Re-joined"
 }
 
 // mucJoinErrorPermanent reports whether a join error condition is a refusal that retrying cannot fix
@@ -112,6 +114,9 @@ func (x *xmppClient) noteMUCJoinConfirmedLocked(room string) {
 	delete(x.mucJoinWant, room)
 	if w.attempts > 1 {
 		x.log.Info().Str("room", room).Int("attempts", w.attempts).Msg("MUC join confirmed after retry")
+	}
+	if w.afterExit {
+		x.noteMUCRejoinedLocked(room, w)
 	}
 }
 
@@ -267,7 +272,11 @@ func (x *xmppClient) retryMUCJoin(ctx context.Context, gen uint64, d dueJoin, no
 		span.SetAttributes(attribute.String("xmpp.room.jid", d.room), attribute.Int("xmpp.muc.join_attempt", d.attempts))
 	}
 	log := x.logFor(ctx)
-	log.Warn().Str("room", d.room).Int("attempt", d.attempts).Msg("MUC join not confirmed, retrying")
+	if d.afterExit && d.attempts == 0 {
+		log.Info().Str("room", d.room).Msg("Re-joining MUC room after removal")
+	} else {
+		log.Warn().Str("room", d.room).Int("attempt", d.attempts).Msg("MUC join not confirmed, retrying")
+	}
 	hist := mucRejoinHistory(x.newestBridgedMessage(ctx, d.room), now)
 	if err := x.joinMUCNick(ctx, d.room, hist, d.writeBookmark, d.nickOverride); err != nil {
 		telemetry.Fail(span, err)

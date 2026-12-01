@@ -114,6 +114,7 @@ func (x *xmppClient) resetMUCJoinState() {
 	x.mucPendingJoin = nil
 	x.mucJoinTracks = nil
 	x.mucJoinWant = nil
+	x.mucExitHist = nil
 	for _, ch := range x.mucNickChanges {
 		if ch.timer != nil {
 			ch.timer.Stop()
@@ -275,6 +276,15 @@ func (x *xmppClient) rememberAutoMUCNick(ctx context.Context, roomBare, base, ni
 // notifyMUC posts an m.notice from the bridge bot to the room's portal (when it has a Matrix room)
 // and to the user's management room.
 func (x *xmppClient) notifyMUC(ctx context.Context, roomBare, text string) {
+	x.notifyMUCTargets(ctx, roomBare, text, true)
+}
+
+// notifyMUCManagement posts an m.notice about roomBare to the user's management room only.
+func (x *xmppClient) notifyMUCManagement(ctx context.Context, roomBare, text string) {
+	x.notifyMUCTargets(ctx, roomBare, text, false)
+}
+
+func (x *xmppClient) notifyMUCTargets(ctx context.Context, roomBare, text string, portalRoom bool) {
 	if x.mucNoticeHook != nil {
 		x.mucNoticeHook(roomBare, text)
 		return
@@ -283,8 +293,10 @@ func (x *xmppClient) notifyMUC(ctx context.Context, roomBare, text string) {
 		return
 	}
 	var targets []id.RoomID
-	if portal, err := x.conn.br.GetPortalByKey(ctx, networkid.PortalKey{ID: networkid.PortalID(roomBare), Receiver: x.loginID}); err == nil && portal != nil && portal.MXID != "" {
-		targets = append(targets, portal.MXID)
+	if portalRoom {
+		if portal, err := x.conn.br.GetPortalByKey(ctx, networkid.PortalKey{ID: networkid.PortalID(roomBare), Receiver: x.loginID}); err == nil && portal != nil && portal.MXID != "" {
+			targets = append(targets, portal.MXID)
+		}
 	}
 	if x.login != nil && x.login.User != nil && x.login.User.ManagementRoom != "" {
 		targets = append(targets, x.login.User.ManagementRoom)
@@ -324,9 +336,11 @@ func mucAllTakenNotice(prefix, room string, tried []string) string {
 
 // noteOwnMUCExit forgets the occupant JID recorded for roomBare when occupant is it (or the presence
 // carries the self-presence status 110): the room no longer counts us as an occupant (kick, ban,
-// affiliation or members-only removal, shutdown, destroy, or a presence error from our occupant JID).
-// The next send or view then joins again. Serve goroutine, memory only.
-func (x *xmppClient) noteOwnMUCExit(roomBare, occupant string, info presenceInfo, why string) bool {
+// affiliation or members-only removal, shutdown, destroy, an error removal (333), or a presence error
+// from our occupant JID; cond is that error's condition, "" for an unavailable presence). onOwnMUCExit
+// then schedules an automatic re-join for a removal nobody chose and notifies the user; otherwise the
+// next send or view joins again. Serve goroutine, memory only.
+func (x *xmppClient) noteOwnMUCExit(roomBare, occupant string, info presenceInfo, cond string) bool {
 	x.mucOurOccupantJIDMu.Lock()
 	ours := x.mucOurOccupantJID[roomBare]
 	if ours == "" || (ours != occupant && !info.hasStatus("110")) {
@@ -335,6 +349,6 @@ func (x *xmppClient) noteOwnMUCExit(roomBare, occupant string, info presenceInfo
 	}
 	delete(x.mucOurOccupantJID, roomBare)
 	x.mucOurOccupantJIDMu.Unlock()
-	x.log.Info().Str("room", roomBare).Str("reason", why).Strs("status", info.statusCodes).Msg("No longer in MUC room, will re-join on next send or view")
+	x.onOwnMUCExit(roomBare, resourceOf(ours), info, cond)
 	return true
 }

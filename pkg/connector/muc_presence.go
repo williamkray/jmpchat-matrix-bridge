@@ -42,6 +42,7 @@ type presenceInfo struct {
 	newNick        string    // item@nick (nick change, status 303)
 	statusCodes    []string  // muc#user status codes (110, 303, ...)
 	hasOccupantID  bool      // XEP-0421 occupant-id element present
+	destroyed      bool      // muc#user <destroy/> (the room was destroyed)
 }
 
 // tokenReader is the subset of a token stream parsePresence needs.
@@ -98,6 +99,8 @@ func parsePresence(t tokenReader) presenceInfo {
 							info.newNick = a.Value
 						}
 					}
+				case "destroy":
+					info.destroyed = true
 				case "status":
 					for _, a := range v.Attr {
 						if a.Name.Local == "code" && a.Value != "" {
