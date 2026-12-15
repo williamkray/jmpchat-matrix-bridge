@@ -34,7 +34,7 @@ All bridge logic lives in `pkg/connector/`. The bridgev2 framework handles Matri
 
 ### Entry Point
 
-- **`cmd/jmpchat-matrix-bridge/main.go`** — Bootstrap. Creates `BridgeMain` with `JabberConnector`, registers custom bot commands (`sync-roster`, `add-to-roster`, `save-contact`, `remove-from-roster`, `search-roster`, `join`, `leave`, `bookmarks-sync`, `muc-nick`, `muc-nick-default`), injects decoded network config via `PostInit`.
+- **`cmd/jmpchat-matrix-bridge/main.go`** — Bootstrap. Creates `BridgeMain` with `JabberConnector`, registers custom bot commands (`sync-roster`, `add-to-roster`, `save-contact`, `remove-from-roster`, `search-roster`, `join`, `leave`, `bookmarks-sync`, `muc-nick`, `muc-nick-default`), injects decoded network config via `PostInit`. Commands are registered from one table: help `Section` from `pkg/connector/help_sections.go` (Contacts, Group chats, CardDAV, Phone calls, Diagnostics), argument syntax in `Args`, one short sentence in `Description` (no `Usage:` text; bridgev2 prints `**name** args - description`).
 
 ### Connector Core
 

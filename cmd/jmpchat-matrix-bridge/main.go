@@ -105,92 +105,59 @@ func main() {
 		if jc, ok := br.Connector.(*connector.JabberConnector); ok {
 			jc.PostInitExtensions(br.Bridge.Commands.(*commands.Processor), &br.Config.Network)
 		}
-		prefix := br.Config.Bridge.CommandPrefix
-		if prefix == "" {
-			prefix = "!jabber"
-		}
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("sync-roster", cmdSyncRoster),
-			Name:          "sync-roster",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Re-fetch roster from server and update Matrix display/room names; when backfill is enabled, also runs full MAM backfill for roster DMs. Usage: `%s sync-roster [_login JID_]`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("add-to-roster", cmdAddToRoster),
-			Name:          "add-to-roster",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Add or rename a contact in your Jabber roster. Usage: `%s add-to-roster [_login JID_] <jid> <name>`, or `%s add-to-roster <name>` inside a one-to-one chat", prefix, prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("save-contact", connector.SaveContactCommand),
-			Name:          "save-contact",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Save the person you are chatting with to your Jabber roster (run inside a one-to-one chat). Usage: `%s save-contact [_login JID_] <name>`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("remove-from-roster", connector.RemoveContactCommand),
-			Name:          "remove-from-roster",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Remove a contact from your Jabber roster. Usage: `%s remove-from-roster [_login JID_] <jid-or-phone>`, or `%s remove-from-roster` inside a one-to-one chat", prefix, prefix)},
-		})
+		// Help layout: Args holds the argument syntax (bridgev2 prints it after the command name) and
+		// Description one short sentence; details belong in the README, not the help output.
+		// [_login JID_] is the optional account selector, see connector.CommandLogin.
+		proc := br.Bridge.Commands.(*commands.Processor)
 		for _, c := range []struct {
-			name, desc string
-			fn         func(*commands.Event)
+			name    string
+			section commands.HelpSection
+			args    string
+			desc    string
+			fn      func(*commands.Event)
 		}{
-			{"carddav-login", fmt.Sprintf("Set up (or replace) the CardDAV address book to import phone numbers from; the bridge asks for each value. Needs `network.cheogram`. Usage: `%s carddav-login`", prefix), connector.CardDAVLoginCommand},
-			{"carddav-logout", fmt.Sprintf("Remove the CardDAV account of this login (contacts already added to the roster stay). Usage: `%s carddav-logout`", prefix), connector.CardDAVLogoutCommand},
-			{"carddav-status", fmt.Sprintf("Show the CardDAV account and the last sync. Usage: `%s carddav-status`", prefix), connector.CardDAVStatusCommand},
-			{"carddav-sync", fmt.Sprintf("Import phone numbers from your CardDAV address book into your Jabber roster as Cheogram contacts. Without an argument it only previews. Usage: `%s carddav-sync` or `%s carddav-sync apply`", prefix, prefix), connector.CardDAVSyncCommand},
+			// Contacts
+			{"sync-roster", connector.HelpSectionContacts, "[_login JID_]",
+				"Re-fetch the roster and update names (also backfills roster chats when backfill is on).", cmdSyncRoster},
+			{"search-roster", connector.HelpSectionContacts, "[_login JID_] <query>",
+				"Search the roster by JID, name or phone number.", cmdSearchRoster},
+			{"add-to-roster", connector.HelpSectionContacts, "[_login JID_] <jid> <name>",
+				"Add or rename a roster contact (in a one-to-one chat, just `<name>`).", cmdAddToRoster},
+			{"save-contact", connector.HelpSectionContacts, "[_login JID_] <name>",
+				"Save this one-to-one chat's contact to the roster.", connector.SaveContactCommand},
+			{"remove-from-roster", connector.HelpSectionContacts, "[_login JID_] [jid-or-phone]",
+				"Remove a contact from the roster (in a one-to-one chat, no argument needed).", connector.RemoveContactCommand},
+			// Group chats
+			{"join", connector.HelpSectionGroupChats, "[_login JID_] <room JID>",
+				"Join a room, e.g. room@conference.example.com.", cmdMUCJoin},
+			{"leave", connector.HelpSectionGroupChats, "[_login JID_] <room JID>",
+				"Leave a room (its bookmark is kept with auto-join off).", cmdMUCLeave},
+			{"muc-nick", connector.HelpSectionGroupChats, "[_login JID_] <room JID> <nick>",
+				"Set your nick in one room (applies at once if you are in it).", cmdMUCNick},
+			{"muc-nick-default", connector.HelpSectionGroupChats, "[_login JID_] <nick>",
+				"Set your default nick for all rooms.", cmdMUCNickDefault},
+			{"bookmarks-sync", connector.HelpSectionGroupChats, "[_login JID_] [push]",
+				"Join bookmarked rooms that have no Matrix room yet; `push` also bookmarks bridged rooms that have none.", cmdBookmarksSync},
+			// CardDAV
+			{"carddav-login", connector.HelpSectionCardDAV, "",
+				"Set up the CardDAV address book to import phone numbers from (needs `network.cheogram`).", connector.CardDAVLoginCommand},
+			{"carddav-sync", connector.HelpSectionCardDAV, "[apply]",
+				"Preview the import of CardDAV phone numbers into the roster; `apply` runs it.", connector.CardDAVSyncCommand},
+			{"carddav-status", connector.HelpSectionCardDAV, "",
+				"Show the CardDAV account and the last sync.", connector.CardDAVStatusCommand},
+			{"carddav-logout", connector.HelpSectionCardDAV, "",
+				"Remove the CardDAV account (imported contacts stay).", connector.CardDAVLogoutCommand},
+			// Diagnostics
+			{"avatar-probe", connector.HelpSectionDiagnostics, "[_login JID_] <jid or room/nick>",
+				"Report what a JID answers to avatar queries (IQ gets only).", connector.CmdAvatarProbe},
 		} {
-			br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
+			proc.AddHandler(&commands.FullHandler{
 				Func:          withSpan(c.name, c.fn),
 				Name:          c.name,
 				RequiresLogin: true,
-				Help:          commands.HelpMeta{Section: commands.HelpSectionAuth, Description: c.desc},
+				Help:          commands.HelpMeta{Section: c.section, Args: c.args, Description: c.desc},
 			})
 		}
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("search-roster", cmdSearchRoster),
-			Name:          "search-roster",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Search your Jabber roster for contacts matching a JID or name. Usage: `%s search-roster [_login JID_] <query>`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("join", cmdMUCJoin),
-			Name:          "join",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Join a multi-user chat (MUC) room (a room you are already in is not re-joined). Usage: `%s join [_login JID_] <room-jid>` (e.g. room@conference.example.com)", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("leave", cmdMUCLeave),
-			Name:          "leave",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Leave a multi-user chat (MUC) room. Usage: `%s leave [_login JID_] <room-jid>`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("bookmarks-sync", cmdBookmarksSync),
-			Name:          "bookmarks-sync",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Import the rooms of your XMPP bookmarks (auto-join on) that have no Matrix room yet; never leaves a room or changes a bookmark. `push` also creates bookmarks for the rooms this bridge is already in that have none (existing bookmarks are never modified). Usage: `%s bookmarks-sync [_login JID_] [push]`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("muc-nick", cmdMUCNick),
-			Name:          "muc-nick",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Set your nick for a room (changes it at once when the bridge is in the room). Usage: `%s muc-nick [_login JID_] <room-jid> <nick>`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("avatar-probe", connector.CmdAvatarProbe),
-			Name:          "avatar-probe",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Diagnostic: ask a JID for its avatar (vcard-temp, XEP-0084 metadata/data, disco#info) and report what came back. Sends only IQ get queries, never messages or presence. Usage: `%s avatar-probe [_login JID_] <room@service/nick | jid>`", prefix)},
-		})
-		br.Bridge.Commands.(*commands.Processor).AddHandler(&commands.FullHandler{
-			Func:          withSpan("muc-nick-default", cmdMUCNickDefault),
-			Name:          "muc-nick-default",
-			RequiresLogin: true,
-			Help:          commands.HelpMeta{Section: commands.HelpSectionChats, Description: fmt.Sprintf("Set default MUC nickname for all rooms. Usage: `%s muc-nick-default [_login JID_] <nick>`", prefix)},
-		})
 	}
 	br.PostStart = func() {
 		attrs := []attribute.KeyValue{

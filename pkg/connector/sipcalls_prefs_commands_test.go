@@ -109,7 +109,7 @@ func TestRosterOnlyCommand(t *testing.T) {
 func TestRosterOnlyCommandHelp(t *testing.T) {
 	h := newCmdHarness(t, false)
 	fh := h.handler(t, "roster-only-calls")
-	if !fh.RequiresLogin || fh.Help.Section != commands.HelpSectionAuth {
+	if !fh.RequiresLogin || fh.Help.Section != HelpSectionCalls {
 		t.Fatalf("login=%v section=%v", fh.RequiresLogin, fh.Help.Section)
 	}
 }

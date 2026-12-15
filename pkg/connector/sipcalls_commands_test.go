@@ -612,13 +612,15 @@ func TestSIPCommandsHelp(t *testing.T) {
 	h := newCmdHarness(t, false)
 	for _, n := range []string{"sip-login", "sip-logout", "sip-status"} {
 		fh := h.handler(t, n)
-		if !fh.RequiresLogin || fh.Help.Section != commands.HelpSectionAuth {
+		if !fh.RequiresLogin || fh.Help.Section != HelpSectionCalls {
 			t.Errorf("%s: login=%v section=%v", n, fh.RequiresLogin, fh.Help.Section)
 		}
 	}
 	hostkit.RegisterCallCommands(h.proc, h.x.callCommandDeps())
 	for _, n := range []string{"call", "hangup", "dtmf"} {
-		h.handler(t, n)
+		if fh := h.handler(t, n); fh.Help.Section != HelpSectionCalls {
+			t.Errorf("%s: section=%v", n, fh.Help.Section)
+		}
 	}
 }
 

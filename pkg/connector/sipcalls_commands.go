@@ -34,32 +34,33 @@ func registerSIPCommands(x *callsExt, proc *commands.Processor) {
 		Name:          "sip-login",
 		RequiresLogin: true,
 		Help: commands.HelpMeta{
-			Section:     commands.HelpSectionAuth,
-			Description: "Set up (or replace) the SIP account used for phone calls. The bridge asks for each value in turn.",
+			Section:     HelpSectionCalls,
+			Description: "Set up the SIP account for phone calls (the bridge asks for each value).",
 		},
 	}, {
 		Func:          hostkit.WithSpan("sip-logout", h.cmdLogout),
 		Name:          "sip-logout",
 		RequiresLogin: true,
 		Help: commands.HelpMeta{
-			Section:     commands.HelpSectionAuth,
-			Description: "Remove the SIP account of this login and stop its registration.",
+			Section:     HelpSectionCalls,
+			Description: "Remove the SIP account and stop its registration.",
 		},
 	}, {
 		Func:          hostkit.WithSpan("sip-status", h.cmdStatus),
 		Name:          "sip-status",
 		RequiresLogin: true,
 		Help: commands.HelpMeta{
-			Section:     commands.HelpSectionAuth,
-			Description: "Show the SIP account and call status of this login.",
+			Section:     HelpSectionCalls,
+			Description: "Show the SIP account and call status.",
 		},
 	}, {
 		Func:          hostkit.WithSpan("roster-only-calls", h.cmdRosterOnly),
 		Name:          "roster-only-calls",
 		RequiresLogin: true,
 		Help: commands.HelpMeta{
-			Section:     commands.HelpSectionAuth,
-			Description: "Ring for incoming phone calls only from numbers in your Jabber roster (other SIP callers go to voicemail). Usage: `roster-only-calls on|off|status`",
+			Section:     HelpSectionCalls,
+			Args:        "<on|off|status>",
+			Description: "Ring only for callers in your roster (others go to voicemail).",
 		},
 	}} {
 		proc.AddHandler(fh)
@@ -81,9 +82,10 @@ func (x *callsExt) callCommandDeps() hostkit.CommandDeps {
 			}
 			return cheogramE164(string(p.ID))
 		},
-		RedactDTMF: x.cfg.RedactDTMFCommand(),
-		Widget:     x.widgetCommandInstaller(),
-		Dialpad:    x.dialpadCommandDeps(),
+		RedactDTMF:  x.cfg.RedactDTMFCommand(),
+		Widget:      x.widgetCommandInstaller(),
+		Dialpad:     x.dialpadCommandDeps(),
+		HelpSection: HelpSectionCalls,
 	}
 }
 
