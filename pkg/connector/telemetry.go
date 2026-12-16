@@ -35,6 +35,8 @@ func (x *xmppClient) queueRemoteEvent(ctx context.Context, evt bridgev2.RemoteEv
 		switch e := evt.(type) {
 		case *jabberRemoteMessage:
 			e.spanCtx = sc
+		case *voicemailPromoteEvent:
+			e.spanCtx = sc
 		case *simplevent.ChatResync:
 			attachTraceHooks(&e.EventMeta, sc)
 		case *simplevent.PreConvertedMessage:

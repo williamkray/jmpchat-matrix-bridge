@@ -721,6 +721,7 @@ func (x *xmppClient) mamCatchUpForPortal(ctx, cycleCtx context.Context, bareJID 
 			ts = time.Now()
 		}
 		encKind, qBody, _ := applyEncryption(item.Extras, bodyOut, "")
+		x.queueMAMVoicemailPromote(pctx, portalKey, item, sender)
 		x.queueRemoteEvent(pctx, &jabberRemoteMessage{
 			portalKey: portalKey,
 			sender:    sender,
@@ -884,6 +885,7 @@ func (x *xmppClient) doMAMBackfillOnView(ctx context.Context, span trace.Span, p
 			ts = time.Now()
 		}
 		encKind, qBody, _ := applyEncryption(item.Extras, bodyOut, "")
+		x.queueMAMVoicemailPromote(ctx, portalKey, item, sender)
 		x.queueRemoteEvent(ctx, &jabberRemoteMessage{
 			portalKey: portalKey,
 			sender:    sender,

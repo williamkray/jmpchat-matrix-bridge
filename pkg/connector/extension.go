@@ -9,6 +9,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/id"
 )
 
 // connectorExtension is optional functionality compiled in with a build tag. Every method is called only
@@ -25,6 +26,15 @@ type connectorExtension interface {
 	decorateChatInfo(portalID string, info *bridgev2.ChatInfo) // DM chat info (getChatInfo DM paths, dmCreateChatResponse)
 	suppressCallNotice(loginID networkid.UserLoginID, peerBareJID string) bool
 	startAttrs() []attribute.KeyValue // extra bridge.start attributes
+
+	// Voicemail of roster-filtered callers (voicemail.go). voicemailFilterEnabled is a memory-only read
+	// (Serve goroutine allowed); the other three do DB and Matrix HTTP work and run in the portal event
+	// loop only.
+	voicemailActive() bool // calls enabled (memory only); false = the voicemail hooks do nothing
+	voicemailFilterEnabled(loginID networkid.UserLoginID) bool
+	filterVoicemail(ctx context.Context, x *xmppClient, e164 string, vm voicemailItem) (filtered bool, reason string)
+	storedVoicemail(ctx context.Context, loginID networkid.UserLoginID, e164 string) (voicemailItem, bool)
+	voicemailPromoted(ctx context.Context, loginID networkid.UserLoginID, e164 string, room id.RoomID)
 }
 
 // registerExtension is set by an init() in a build-tagged file; nil in the default build.

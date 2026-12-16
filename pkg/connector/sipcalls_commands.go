@@ -62,6 +62,15 @@ func registerSIPCommands(x *callsExt, proc *commands.Processor) {
 			Args:        "<on|off|status>",
 			Description: "Ring only for callers in your roster (others go to voicemail).",
 		},
+	}, {
+		Func:          hostkit.WithSpan("voicemail-filter", h.cmdVoicemailFilter),
+		Name:          "voicemail-filter",
+		RequiresLogin: true,
+		Help: commands.HelpMeta{
+			Section:     HelpSectionCalls,
+			Args:        "<on|off|status>",
+			Description: "(Experimental) Keep voicemail from blocked callers out of new chats until it is transcribed.",
+		},
 	}} {
 		proc.AddHandler(fh)
 	}
@@ -327,7 +336,8 @@ func (h *sipCommands) cmdStatus(ce *commands.Event) {
 			"Number: "+creds.DisplayNumber,
 			"Registration: "+registrationState(acct))
 	}
-	lines = append(lines, "Roster-only calls: "+onOff(x.loginPrefs(ul).RosterOnly))
+	prefs := x.loginPrefs(ul)
+	lines = append(lines, "Roster-only calls: "+onOff(prefs.RosterOnly), "Voicemail filter: "+onOff(prefs.VoicemailFilter))
 	ce.Reply("%s", strings.Join(lines, "\n"))
 }
 
@@ -387,6 +397,53 @@ func (h *sipCommands) cmdRosterOnly(ce *commands.Event) {
 	}
 	if !x.hasAccount(ul.ID) {
 		msg += fmt.Sprintf("\n\nNo SIP account is registered for this login yet (`%s sip-login`); the setting takes effect once calls ring here.", prefix)
+	}
+	ce.Reply("%s", msg)
+}
+
+// cmdVoicemailFilter implements `voicemail-filter on|off|status` (same shape as roster-only-calls). With
+// it on, voicemail of a caller that roster-only calls rejected is linked in the blocked-call notice
+// instead of opening a chat, until JMP sends a transcription (sipcalls_voicemail.go).
+func (h *sipCommands) cmdVoicemailFilter(ce *commands.Event) {
+	x := h.x
+	if !x.enabled {
+		ce.Reply("SIP calls are disabled on this bridge (network.calls.enabled).")
+		return
+	}
+	ul, refusal := x.commandLogin(ce)
+	if ul == nil {
+		ce.Reply("%s", refusal)
+		return
+	}
+	arg := "status"
+	if len(ce.Args) > 0 {
+		arg = strings.ToLower(ce.Args[0])
+	}
+	prefix := x.commandPrefix()
+	if len(ce.Args) > 1 || (arg != "on" && arg != "off" && arg != "status") {
+		ce.Reply("%s", fmt.Sprintf("Usage: `%s voicemail-filter on|off|status`", prefix))
+		return
+	}
+	prefs := x.loginPrefs(ul)
+	if arg == "status" {
+		ce.Reply("%s", fmt.Sprintf("Voicemail filter: %s (only has an effect while roster-only calls is on; roster-only calls: %s)",
+			onOff(prefs.VoicemailFilter), onOff(prefs.RosterOnly)))
+		return
+	}
+	if err := x.setVoicemailFilter(ce.Ctx, ul, arg == "on"); err != nil {
+		ce.Reply("%s", "Could not save the setting: "+obs.Scrub(err.Error())+".")
+		return
+	}
+	if arg == "off" {
+		ce.Reply("Voicemail from blocked callers opens a chat again.")
+		return
+	}
+	msg := fmt.Sprintf("**Experimental:** please report anything odd. Voicemail from callers blocked by roster-only calls no longer opens a new chat: the \"Blocked a call\" notice links it instead. "+
+		"If JMP sends a transcription, the voicemail and its transcription move into a chat with that number. "+
+		"This relies on JMP voicemail transcription being enabled for your number; without it, voicemail from blocked callers only shows up in the notice. "+
+		"Turn off with `%s voicemail-filter off`.", prefix)
+	if !prefs.RosterOnly {
+		msg += fmt.Sprintf("\n\nRoster-only calls is off, so this has no effect until you turn it on (`%s roster-only-calls on`).", prefix)
 	}
 	ce.Reply("%s", msg)
 }

@@ -453,7 +453,16 @@ func (x *xmppClient) handleMessageWithOOB(t xmlstream.TokenReadEncoder, start *x
 		ID:       networkid.PortalID(fromBare),
 		Receiver: x.loginID,
 	}
-	x.addPortalIDForMAMCatchUp(string(portalKey.ID))
+	// Voicemail of a roster-filtered caller (voicemail.go): the decision is made in the portal event
+	// loop (ShouldCreatePortal); the catch-up registration and the new-portal backfill are deferred to
+	// it, since both would bring the number into a chat although the voicemail is kept out.
+	var vm *voicemailItem
+	vmE164, isVM := voicemailCandidate(fromBare, ids.Extras.Subject, body, oobURL, reactionTarget)
+	if isVM && ids.Extras.Encryption == "" && x.voicemailFilterOn() {
+		vm = &voicemailItem{URL: oobURL, MsgID: msgID, IDAttr: idAttr, StanzaID: ids.stanzaIDBy(string(x.loginID)), OriginID: ids.OriginID, TS: ts}
+	} else {
+		x.addPortalIDForMAMCatchUp(string(portalKey.ID))
+	}
 	senderJID := fromBare
 	if individuals, ok := ParseCheogramGroupMMSJID(fromBare); ok && len(individuals) > 0 {
 		if idx := strings.Index(from, "/"); idx >= 0 {
@@ -480,7 +489,15 @@ func (x *xmppClient) handleMessageWithOOB(t xmlstream.TokenReadEncoder, start *x
 		}
 	}
 	sender := x.makeEventSender(senderJID)
-	x.maybeTriggerBackfillOnNewPortal(ctx, portalKey)
+	if vm == nil {
+		x.maybeTriggerBackfillOnNewPortal(ctx, portalKey)
+	}
+	// A voicemail transcription: a voicemail kept out of chats for this number is bridged first (the
+	// promote event is a no-op without one). Queued before the transcription, so the portal event loop
+	// handles it first.
+	if e164, ok := transcriptionCandidate(fromBare, ids.Extras.Subject, body); ok && reactionTarget == "" && x.voicemailSeamActive() {
+		x.queueRemoteEvent(ctx, newVoicemailPromoteEvent(x, portalKey, sender, e164))
+	}
 
 	// For XEP-0444 reactions with multiple emojis, queue a separate event for each emoji
 	// This allows Matrix to display each reaction separately
@@ -527,6 +544,8 @@ func (x *xmppClient) handleMessageWithOOB(t xmlstream.TokenReadEncoder, start *x
 			markable:       ids.Extras.Markable,
 			receipt:        x.receiptFor(ids.Extras, attrValue(start.Attr, "type"), attrValue(start.Attr, "id"), from),
 			x:              x, // Store reference to xmppClient for database access
+			vm:             vm,
+			vmE164:         vmE164,
 		})
 	}
 	if replyID != "" {
@@ -1172,6 +1191,14 @@ type jabberRemoteMessage struct {
 	timestamp      time.Time
 	x              *xmppClient       // Reference to xmppClient for database access
 	spanCtx        trace.SpanContext // trace context set by queueRemoteEvent before queueing (zero when tracing is off)
+	// loopCtx is the portal-event-loop context returned by MutateContext (ShouldCreatePortal gets none).
+	loopCtx context.Context
+	// vm is set for a live voicemail candidate while the login's voicemail filter is on (voicemail.go);
+	// ShouldCreatePortal then decides whether it is kept out of chats.
+	vm         *voicemailItem
+	vmE164     string
+	vmDecided  bool
+	vmFiltered bool
 }
 
 var (
@@ -1285,7 +1312,8 @@ func (m *jabberRemoteMessage) AddLogContext(c zerolog.Context) zerolog.Context {
 
 // MutateContext starts the remote-event handling span (no-op without a span context).
 func (m *jabberRemoteMessage) MutateContext(ctx context.Context) context.Context {
-	return telemetry.StartRemoteEvent(ctx, m.spanCtx)
+	m.loopCtx = telemetry.StartRemoteEvent(ctx, m.spanCtx)
+	return m.loopCtx
 }
 
 // PreHandle runs in the portal event loop (bridgev2 handleRemoteEvent, after portal creation and
@@ -1294,6 +1322,11 @@ func (m *jabberRemoteMessage) MutateContext(ctx context.Context) context.Context
 // cover messages and reactions alike. Only live groupchat events from another occupant qualify
 // (our own occupant maps to the login sender, which has no '/'; MAM/backfill events are skipped).
 func (m *jabberRemoteMessage) PreHandle(ctx context.Context, _ *bridgev2.Portal) {
+	if m.vm != nil && m.x != nil {
+		// A voicemail candidate skipped this on the live path (see filterVoicemailInLoop); it is being
+		// bridged now (the room existed, or the filter did not apply).
+		m.x.addPortalIDForMAMCatchUp(string(m.portalKey.ID))
+	}
 	if m.x == nil || !m.groupchat || m.sender.IsFromMe || m.backfillSource != "" {
 		return
 	}
@@ -1316,7 +1349,13 @@ func (m *jabberRemoteMessage) PostHandle(ctx context.Context, _ *bridgev2.Portal
 
 // ShouldCreatePortal returns true so the bridge creates a Matrix room when the first message
 // arrives for a new JID (otherwise the portal is not created and the message has nowhere to go).
-func (m *jabberRemoteMessage) ShouldCreatePortal() bool { return true }
+// Exception: a voicemail of a roster-filtered caller (filterVoicemailInLoop) is dropped instead.
+func (m *jabberRemoteMessage) ShouldCreatePortal() bool {
+	if m.vm != nil {
+		return !m.filterVoicemailInLoop()
+	}
+	return true
+}
 
 // GetTargetMessage returns the message ID being reacted to (for reactions).
 func (m *jabberRemoteMessage) GetTargetMessage() (target networkid.MessageID) {

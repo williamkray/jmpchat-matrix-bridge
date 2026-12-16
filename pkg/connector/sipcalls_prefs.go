@@ -26,6 +26,10 @@ const callPrefsExtraKey = "call_prefs"
 type callPrefs struct {
 	// RosterOnly: incoming SIP calls ring only for numbers in the login's Jabber roster.
 	RosterOnly bool `json:"roster_only,omitempty"`
+	// VoicemailFilter: voicemail of a caller the roster gate rejected is linked in the blocked-call notice
+	// instead of opening a chat, until a transcription arrives (sipcalls_voicemail.go). Only has an effect
+	// while RosterOnly is on.
+	VoicemailFilter bool `json:"voicemail_filter,omitempty"`
 }
 
 // callPrefsOf returns the preferences stored in meta (zero value when absent or invalid).
@@ -78,6 +82,16 @@ func (x *callsExt) loginPrefs(ul *bridgev2.UserLogin) callPrefs {
 // onInvite reads. Setters are serialized by extraWriteMu (taken before x.mu); x.mu is never held across the save. On a save
 // error the metadata is rolled back and the cache is untouched.
 func (x *callsExt) setRosterOnly(ctx context.Context, ul *bridgev2.UserLogin, on bool) error {
+	return x.setPref(ctx, ul, func(p *callPrefs) { p.RosterOnly = on })
+}
+
+// setVoicemailFilter persists the voicemail-filter preference of ul (same rules as setRosterOnly).
+func (x *callsExt) setVoicemailFilter(ctx context.Context, ul *bridgev2.UserLogin, on bool) error {
+	return x.setPref(ctx, ul, func(p *callPrefs) { p.VoicemailFilter = on })
+}
+
+// setPref applies change to the login's stored preferences, saves them and then updates the cache.
+func (x *callsExt) setPref(ctx context.Context, ul *bridgev2.UserLogin, change func(p *callPrefs)) error {
 	extraWriteMu.Lock()
 	defer extraWriteMu.Unlock()
 	meta := loginMeta(ul)
@@ -86,7 +100,7 @@ func (x *callsExt) setRosterOnly(ctx context.Context, ul *bridgev2.UserLogin, on
 	}
 	prev := callPrefsOf(meta)
 	p := prev
-	p.RosterOnly = on
+	change(&p)
 	setCallPrefs(meta, p)
 	if err := saveUserLogin(ctx, ul); err != nil {
 		// Roll back only our key: restoring the whole previous Extra map could undo another key's write.
@@ -141,6 +155,9 @@ func (x *callsExt) rejectFiltered(loginID networkid.UserLoginID, ul *bridgev2.Us
 	if !x.firstFiltered(string(loginID)+"|"+e164, time.Now()) {
 		x.logFor(ctx).Debug().Str("login", string(loginID)).Str("from", e164).
 			Msg("Rejected inbound call: caller not in roster (repeat INVITE, no notice)")
+		if ul != nil && x.loginPrefs(ul).VoicemailFilter {
+			go x.refreshFilteredCall(loginID, e164) // KV write: never on the SIP goroutine
+		}
 		return
 	}
 	x.logFor(ctx).Info().Str("login", string(loginID)).Str("from", e164).
@@ -179,11 +196,21 @@ func (x *callsExt) sendFilteredNotice(ul *bridgev2.UserLogin, e164 string) {
 	if ul == nil || ul.User == nil || ul.User.User == nil || ul.User.ManagementRoom == "" {
 		return
 	}
-	text := fmt.Sprintf("Blocked a call from %s: not in your Jabber roster (roster-only calls is on; `%s roster-only-calls off` to ring for everyone).",
-		e164, x.commandPrefix())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := x.notify(ctx, ul.User.ManagementRoom, text); err != nil {
+	room := ul.User.ManagementRoom
+	notice, err := x.notify(ctx, room, x.filteredNoticeText(e164))
+	if err != nil {
 		x.log.Warn().Err(err).Str("login", string(ul.ID)).Msg("Failed to send filtered call notice")
+		return
 	}
+	if x.loginPrefs(ul).VoicemailFilter {
+		x.noteFilteredCall(ctx, ul.ID, e164, room, notice)
+	}
+}
+
+// filteredNoticeText is the text of the blocked-call notice (the voicemail edits extend it).
+func (x *callsExt) filteredNoticeText(e164 string) string {
+	return fmt.Sprintf("Blocked a call from %s: not in your Jabber roster (roster-only calls is on; `%s roster-only-calls off` to ring for everyone).",
+		e164, x.commandPrefix())
 }

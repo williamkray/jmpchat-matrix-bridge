@@ -51,6 +51,10 @@ type callsExt struct {
 	// per burst (the provider retries a rejected call with a new INVITE several times a second).
 	filteredMu   sync.Mutex
 	filteredSeen map[string]time.Time
+	// vmMu serializes the read-modify-write of the jabber_vm_filtered: records (sipcalls_voicemail.go).
+	// Never held across Matrix HTTP.
+	vmMu        sync.Mutex
+	vmLastSweep time.Time // last expiry sweep of the records (guarded by vmMu)
 
 	mu       sync.Mutex
 	rt       *sipaccount.Runtime     // set in start (guarded by mu)
@@ -73,6 +77,9 @@ type callsExt struct {
 	newUA        func(sipua.Config) (sipua.UA, error)
 	endLoginFn   func(ctx context.Context, login core.LoginRef)
 	notifyFn     func(ctx context.Context, roomID id.RoomID, text string) error
+	notifyIDFn   func(ctx context.Context, roomID id.RoomID, text string) (id.EventID, error) // wins over notifyFn
+	editFn       func(ctx context.Context, roomID id.RoomID, notice id.EventID, text string) error
+	vmKV         vmKVStore // nil = the bridge KV store (sipcalls_voicemail.go)
 	listPortals  func(ctx context.Context) ([]*bridgev2.Portal, error)
 	ensurePL     func(ctx context.Context, roomID id.RoomID) (bool, error)
 	// Widget features (sipcalls_widgetfeatures.go).
