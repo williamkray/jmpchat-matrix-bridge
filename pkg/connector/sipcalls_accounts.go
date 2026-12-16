@@ -352,20 +352,46 @@ func (x *callsExt) sendAuthNotice(ul *bridgev2.UserLogin, number string, code in
 		number, code, x.commandPrefix())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := x.notify(ctx, ul.User.ManagementRoom, text); err != nil {
+	if _, err := x.notify(ctx, ul.User.ManagementRoom, text); err != nil {
 		x.log.Warn().Err(err).Str("login", string(ul.ID)).Msg("Failed to send SIP auth failure notice")
 	}
 }
 
-func (x *callsExt) notify(ctx context.Context, roomID id.RoomID, text string) error {
+// notify sends a markdown notice from the bridge bot and returns its event id. Test seams: notifyIDFn
+// (returns an id), else notifyFn (returns no id, so nothing can be edited later).
+func (x *callsExt) notify(ctx context.Context, roomID id.RoomID, text string) (id.EventID, error) {
+	if x.notifyIDFn != nil {
+		return x.notifyIDFn(ctx, roomID, text)
+	}
 	if x.notifyFn != nil {
-		return x.notifyFn(ctx, roomID, text)
+		return "", x.notifyFn(ctx, roomID, text)
+	}
+	if x.br == nil || x.br.Bot == nil {
+		return "", fmt.Errorf("no bridge bot")
+	}
+	content := format.RenderMarkdown(text, true, false)
+	content.MsgType = event.MsgNotice
+	resp, err := x.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: &content}, nil)
+	if err != nil {
+		return "", err
+	}
+	if resp == nil {
+		return "", nil
+	}
+	return resp.EventID, nil
+}
+
+// editNotice replaces the text of a notice the bridge bot sent (m.replace from the bot, no mentions).
+func (x *callsExt) editNotice(ctx context.Context, roomID id.RoomID, notice id.EventID, text string) error {
+	if x.editFn != nil {
+		return x.editFn(ctx, roomID, notice, text)
 	}
 	if x.br == nil || x.br.Bot == nil {
 		return fmt.Errorf("no bridge bot")
 	}
 	content := format.RenderMarkdown(text, true, false)
 	content.MsgType = event.MsgNotice
+	content.SetEdit(notice)
 	_, err := x.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: &content}, nil)
 	return err
 }
