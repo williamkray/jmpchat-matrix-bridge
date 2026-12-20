@@ -335,8 +335,8 @@ func TestVoicemailFailOpen(t *testing.T) {
 func TestVoicemailNotMarked(t *testing.T) {
 	r := newVMRig(t)
 	r.ext.accounts[r.x.loginID].prefs.VoicemailFilter = false
-	if m := r.deliverVoicemail(t); m.vm != nil || !m.ShouldCreatePortal() {
-		t.Fatal("pref off: voicemail must be bridged as before")
+	if m := r.deliverVoicemail(t); m.vm == nil || !m.ShouldCreatePortal() {
+		t.Fatal("pref off: voicemail must be marked (duplicate check) but bridged as before")
 	}
 	r.ext.accounts[r.x.loginID].prefs.VoicemailFilter = true
 	// Not a voicemail: plain OOB from a number, and a voicemail from a non-Cheogram JID.
@@ -628,5 +628,137 @@ func TestVoicemailPromoteFromMAMAndDisabled(t *testing.T) {
 	}
 	if _, ok := r.ext.storedVoicemail(context.Background(), r.x.loginID, vmTestNum); ok {
 		t.Fatal("stored voicemail with calls disabled")
+	}
+}
+
+const vmTestURL = "https://jmp.chat/vm/abc.mp3"
+
+// mamVoicemailItem is the archived copy of the voicemail as Cheogram stores it: the URL as body, the
+// subject, no OOB (the MAM parser does not read it).
+func mamVoicemailItem(id, archiveID, body string, ts time.Time) mamResultItem {
+	subj := "New Voicemail"
+	return mamResultItem{From: "+15559990000@cheogram.com/jmp", To: "me@example.com", Type: "chat", StanzaID: id,
+		ArchiveID: archiveID, Body: body, Timestamp: ts, Extras: messageExtras{Subject: &subj}}
+}
+
+// runCatchUp runs one real MAM catch-up of the number with items as the archive answer and returns the
+// events it queued.
+func (r *vmRig) runCatchUp(t *testing.T, items ...mamResultItem) []bridgev2.RemoteEvent {
+	t.Helper()
+	r.x.mamFetchHook = func(context.Context, networkid.PortalKey, string, time.Time, time.Time, int) ([]mamResultItem, error) {
+		return items, nil
+	}
+	n := len(*r.got)
+	r.x.mamCatchUpForPortal(context.Background(), context.Background(), "+15559990000@cheogram.com")
+	return append([]bridgev2.RemoteEvent(nil), (*r.got)[n:]...)
+}
+
+func (r *vmRig) rawRecord() string {
+	r.kv.mu.Lock()
+	defer r.kv.mu.Unlock()
+	return r.kv.m[r.key()]
+}
+
+// Production regression (v0.16.0): blocked call, live voicemail filtered, then MAM catch-up queued the
+// archived copy (body = URL, same id), which was unmarked and created the room.
+func TestVoicemailMAMCopyOfFilteredVoicemail(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	setVMClock(t, now)
+	r := newVMRig(t)
+	r.ext.noteFilteredCall(context.Background(), r.x.loginID, vmTestNum, "!mgmt:example.com", "$notice") // blocked call
+	if m := r.deliverVoicemail(t); m.ShouldCreatePortal() {
+		t.Fatal("live voicemail not filtered")
+	}
+	stored := r.rawRecord()
+	if len(r.editList()) != 1 {
+		t.Fatalf("edits = %d", len(r.editList()))
+	}
+	got := r.runCatchUp(t, mamVoicemailItem("vm1", "S1", vmTestURL, now))
+	if len(got) != 1 {
+		t.Fatalf("catch-up queued %d events", len(got))
+	}
+	m := got[0].(*jabberRemoteMessage)
+	if m.vm == nil || m.id != "vm1" || m.backfillSource != "mam" || m.vm.URL != vmTestURL {
+		t.Fatalf("MAM copy not marked: id %q vm %+v", m.id, m.vm)
+	}
+	if m.ShouldCreatePortal() {
+		t.Fatal("MAM copy of a filtered voicemail created the portal")
+	}
+	if len(r.editList()) != 1 || r.rawRecord() != stored {
+		t.Fatalf("duplicate touched the notice/record: edits %d", len(r.editList()))
+	}
+	// Matched by the archive stanza-id alone too (copy named differently).
+	if m2 := r.runCatchUp(t, mamVoicemailItem("", "S1", vmTestURL, now))[0].(*jabberRemoteMessage); m2.ShouldCreatePortal() {
+		t.Fatal("copy matched by stanza-id created the portal")
+	}
+	// A carbon copy of the same voicemail (delivered to another of our clients) is dropped as well.
+	n := len(*r.got)
+	runHandler(t, r.x, `<message from="me@example.com"><received xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0"><message xmlns="jabber:client" from="+15559990000@cheogram.com/jmp" to="me@example.com/phone" type="chat" id="vm1"><subject>New Voicemail</subject><body>`+vmTestURL+`</body></message></forwarded></received></message>`)
+	if len(*r.got) != n+1 {
+		t.Fatalf("carbon queued %d events", len(*r.got)-n)
+	}
+	if c := (*r.got)[n].(*jabberRemoteMessage); c.vm == nil || !c.vmDeferred || c.ShouldCreatePortal() {
+		t.Fatalf("carbon copy not dropped: vm %+v", c.vm)
+	}
+	if len(r.editList()) != 1 || r.rawRecord() != stored {
+		t.Fatal("carbon duplicate touched the notice/record")
+	}
+
+	// A MAM copy of a DIFFERENT voicemail (caller left a second one) is bridged normally.
+	other := r.runCatchUp(t, mamVoicemailItem("vm2", "S2", "https://jmp.chat/vm/second.mp3", now))
+	if len(other) != 1 {
+		t.Fatalf("catch-up queued %d events", len(other))
+	}
+	if o := other[0].(*jabberRemoteMessage); o.vm == nil || !o.ShouldCreatePortal() {
+		t.Fatal("different voicemail must be bridged")
+	}
+	if len(r.editList()) != 1 || r.rawRecord() != stored {
+		t.Fatal("different voicemail touched the notice/record")
+	}
+	// Duplicates are dropped even after the pref was turned off (the voicemail is in the notice).
+	r.ext.accounts[r.x.loginID].prefs.VoicemailFilter = false
+	if d := r.runCatchUp(t, mamVoicemailItem("vm1", "S1", vmTestURL, now))[0].(*jabberRemoteMessage); d.ShouldCreatePortal() {
+		t.Fatal("duplicate bridged with the pref off")
+	}
+}
+
+// Reverse order: the MAM copy is handled first (filtered, stored from the body URL); the live copy is
+// then the duplicate.
+func TestVoicemailMAMCopyFirst(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	setVMClock(t, now)
+	r := newVMRig(t)
+	r.waiting(t, now)
+	m := r.runCatchUp(t, mamVoicemailItem("vm1", "S1", vmTestURL, now))[0].(*jabberRemoteMessage)
+	if m.ShouldCreatePortal() {
+		t.Fatal("MAM copy not filtered")
+	}
+	rec := r.kv.record(t, r.key())
+	if rec == nil || rec.State != vmStateVoicemail || rec.MsgID != "vm1" || rec.StanzaID != "S1" || rec.URL != vmTestURL {
+		t.Fatalf("record = %+v", rec)
+	}
+	if l := r.deliverVoicemail(t); l.ShouldCreatePortal() {
+		t.Fatal("live copy after the MAM copy created the portal")
+	}
+	if len(r.editList()) != 1 {
+		t.Fatalf("edits = %d", len(r.editList()))
+	}
+}
+
+// The live and archived copies get the same bridgev2 message id (with and without an id attribute), so
+// after a promotion the row exists under that id and the copy is dropped by the MAM pre-filter
+// (mamItemAlreadyBridged: GetFirstPartByID) and bridgev2's id dedupe (handleRemoteMessage:
+// GetAllPartsByID -> Ignored); ShouldCreatePortal is not asked then since the room exists.
+func TestVoicemailCopiesShareMessageID(t *testing.T) {
+	r := newVMRig(t)
+	live := r.deliverVoicemail(t)
+	if got := r.x.mamItemMessageID(mamVoicemailItem("vm1", "S1", vmTestURL, time.Time{})); got != live.id {
+		t.Fatalf("MAM id %q != live id %q", got, live.id)
+	}
+	n := len(*r.got)
+	runHandler(t, r.x, `<message type="chat" from="+15559990000@cheogram.com/jmp"><subject>New Voicemail</subject><body>`+vmTestURL+`</body><x xmlns="jabber:x:oob"><url>`+vmTestURL+`</url></x><stanza-id xmlns="urn:xmpp:sid:0" by="me@example.com" id="S9"/></message>`)
+	idless := (*r.got)[n].(*jabberRemoteMessage)
+	if got := r.x.mamItemMessageID(mamVoicemailItem("", "S9", vmTestURL, time.Time{})); got != idless.id || idless.vm == nil || idless.vm.MsgID != string(got) {
+		t.Fatalf("id-less: MAM id %q, live id %q, vm %+v", got, idless.id, idless.vm)
 	}
 }

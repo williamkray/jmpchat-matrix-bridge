@@ -457,10 +457,12 @@ func (x *xmppClient) handleMessageWithOOB(t xmlstream.TokenReadEncoder, start *x
 	// loop (ShouldCreatePortal); the catch-up registration and the new-portal backfill are deferred to
 	// it, since both would bring the number into a chat although the voicemail is kept out.
 	var vm *voicemailItem
-	vmE164, isVM := voicemailCandidate(fromBare, ids.Extras.Subject, body, oobURL, reactionTarget)
-	if isVM && ids.Extras.Encryption == "" && x.voicemailFilterOn() {
-		vm = &voicemailItem{URL: oobURL, MsgID: msgID, IDAttr: idAttr, StanzaID: ids.stanzaIDBy(string(x.loginID)), OriginID: ids.OriginID, TS: ts}
-	} else {
+	var vmE164 string
+	if reactionTarget == "" {
+		vm, vmE164 = x.voicemailMark(fromBare, ids.Extras, body, oobURL,
+			voicemailItem{MsgID: msgID, IDAttr: idAttr, StanzaID: ids.stanzaIDBy(string(x.loginID)), OriginID: ids.OriginID, TS: ts})
+	}
+	if vm == nil {
 		x.addPortalIDForMAMCatchUp(string(portalKey.ID))
 	}
 	senderJID := fromBare
@@ -546,6 +548,7 @@ func (x *xmppClient) handleMessageWithOOB(t xmlstream.TokenReadEncoder, start *x
 			x:              x, // Store reference to xmppClient for database access
 			vm:             vm,
 			vmE164:         vmE164,
+			vmDeferred:     vm != nil,
 		})
 	}
 	if replyID != "" {
@@ -1197,6 +1200,7 @@ type jabberRemoteMessage struct {
 	// ShouldCreatePortal then decides whether it is kept out of chats.
 	vm         *voicemailItem
 	vmE164     string
+	vmDeferred bool // the live/carbon path deferred the catch-up registration and new-portal backfill
 	vmDecided  bool
 	vmFiltered bool
 }

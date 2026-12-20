@@ -297,6 +297,9 @@ func mamQueryPayload(queryID, withJID string, start, end *time.Time, max int) xm
 
 // fetchMAMItems runs a MAM query and returns the collected items. Used by FetchMessages and by periodic catch-up.
 func (x *xmppClient) fetchMAMItems(ctx context.Context, portalKey networkid.PortalKey, withJID string, start, end time.Time, max int) (items []mamResultItem, err error) {
+	if x.mamFetchHook != nil {
+		return x.mamFetchHook(ctx, portalKey, withJID, start, end, max)
+	}
 	x.mu.Lock()
 	sess := x.session
 	x.mu.Unlock()
@@ -722,6 +725,10 @@ func (x *xmppClient) mamCatchUpForPortal(ctx, cycleCtx context.Context, bareJID 
 		}
 		encKind, qBody, _ := applyEncryption(item.Extras, bodyOut, "")
 		x.queueMAMVoicemailPromote(pctx, portalKey, item, sender)
+		// An archived copy of a voicemail (Cheogram puts the URL in the body) is marked like the live one:
+		// the filter drops the copy of a voicemail it keeps out instead of creating the room (voicemail.go).
+		vm, vmE164 := x.voicemailMark(item.From, item.Extras, bodyOut, "",
+			voicemailItem{MsgID: string(msgID), IDAttr: item.StanzaID, StanzaID: stanzaID, OriginID: originID, TS: ts})
 		x.queueRemoteEvent(pctx, &jabberRemoteMessage{
 			portalKey: portalKey,
 			sender:    sender,
@@ -734,6 +741,8 @@ func (x *xmppClient) mamCatchUpForPortal(ctx, cycleCtx context.Context, bareJID 
 			stanzaID:  stanzaID,
 			originID:  originID,
 			markable:  item.Extras.Markable,
+			vm:        vm,
+			vmE164:    vmE164,
 
 			backfillSource: "mam",
 		})
@@ -886,6 +895,10 @@ func (x *xmppClient) doMAMBackfillOnView(ctx context.Context, span trace.Span, p
 		}
 		encKind, qBody, _ := applyEncryption(item.Extras, bodyOut, "")
 		x.queueMAMVoicemailPromote(ctx, portalKey, item, sender)
+		// An archived copy of a voicemail (Cheogram puts the URL in the body) is marked like the live one:
+		// the filter drops the copy of a voicemail it keeps out instead of creating the room (voicemail.go).
+		vm, vmE164 := x.voicemailMark(item.From, item.Extras, bodyOut, "",
+			voicemailItem{MsgID: string(msgID), IDAttr: item.StanzaID, StanzaID: stanzaID, OriginID: originID, TS: ts})
 		x.queueRemoteEvent(ctx, &jabberRemoteMessage{
 			portalKey: portalKey,
 			sender:    sender,
@@ -898,6 +911,8 @@ func (x *xmppClient) doMAMBackfillOnView(ctx context.Context, span trace.Span, p
 			stanzaID:  stanzaID,
 			originID:  originID,
 			markable:  item.Extras.Markable,
+			vm:        vm,
+			vmE164:    vmE164,
 
 			backfillSource: "mam",
 		})

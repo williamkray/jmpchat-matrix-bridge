@@ -227,17 +227,33 @@ type vmFilterInput struct {
 	RosterLoaded bool
 	PortalExists bool // the number has a chat (Matrix room)
 	URL          string
+	// Ids of the candidate copy (live, carbon or MAM): matched against a stored voicemail.
+	MsgID, StanzaID, OriginID string
+}
+
+// sameVoicemail reports whether the candidate is a copy of the voicemail stored in r (same bridgev2
+// message id, archive stanza-id or origin-id; empty ids never match).
+func (r *vmRecord) sameVoicemail(msgID, stanzaID, originID string) bool {
+	eq := func(a, b string) bool { return a != "" && a == b }
+	return eq(r.MsgID, msgID) || eq(r.StanzaID, stanzaID) || eq(r.OriginID, originID)
 }
 
 // decideVoicemailFilter reports whether a voicemail is kept out of chats: only when every condition
 // holds (pref on, a live record of a filtered call still waiting for its voicemail, number known not to
 // be in the roster, no chat, a usable URL). Otherwise it returns the first failed condition as reason.
+// Exception: another copy (MAM catch-up, carbon, replay) of the voicemail a live record already keeps
+// out is always dropped (reason duplicate, nothing changes), whatever the pref and roster say now: the
+// voicemail is in the notice and waits for its transcription, and bridging the copy would create the
+// very room the filter avoided. A different voicemail with a stored one is bridged normally (not_waiting).
 func decideVoicemailFilter(in vmFilterInput) (bool, string) {
 	switch {
-	case !in.PrefOn:
-		return false, "pref_off"
 	case in.PortalExists:
 		return false, "portal_exists"
+	case in.Record != nil && in.Record.live(in.Now) && in.Record.State == vmStateVoicemail &&
+		in.Record.sameVoicemail(in.MsgID, in.StanzaID, in.OriginID):
+		return true, vmReasonDuplicate
+	case !in.PrefOn:
+		return false, "pref_off"
 	case in.Record == nil:
 		return false, "no_record"
 	case !in.Record.live(in.Now):
@@ -303,7 +319,12 @@ func (x *callsExt) filterVoicemail(ctx context.Context, xc *xmppClient, e164 str
 	ok, reason := decideVoicemailFilter(vmFilterInput{
 		PrefOn: x.loginPrefs(xc.login).VoicemailFilter, Record: rec, Now: now,
 		InRoster: in, RosterLoaded: loaded, URL: vm.URL,
+		MsgID: vm.MsgID, StanzaID: vm.StanzaID, OriginID: vm.OriginID,
 	})
+	if ok && reason == vmReasonDuplicate {
+		x.vmMu.Unlock()
+		return true, reason // no notice edit, no record change
+	}
 	if !ok {
 		if reason == "expired" {
 			_ = kv.DeleteWithError(ctx, key)
