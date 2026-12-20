@@ -308,7 +308,6 @@ func (x *xmppClient) handleCarbonReceived(t xmlstream.TokenReadEncoder, outer *x
 		ID:       networkid.PortalID(strings.ToLower(fromBare)),
 		Receiver: x.loginID,
 	}
-	x.addPortalIDForMAMCatchUp(string(portalKey.ID))
 	// The inner message's direct-child delay (offline storage) is the message time.
 	now := time.Now()
 	delay := trustedDelay(ids.Extras, now, dmDelayTrust(x.ownScope(), fromBare))
@@ -321,7 +320,14 @@ func (x *xmppClient) handleCarbonReceived(t xmlstream.TokenReadEncoder, outer *x
 		idAttr: id, originID: ids.OriginID, stanzaID: ids.stanzaIDBy(string(x.loginID)), scope: x.ownScope(),
 	})
 	sender := x.makeEventSender(fromBare)
-	x.maybeTriggerBackfillOnNewPortal(ctx, portalKey)
+	// A voicemail delivered to another of our clients (voicemail.go): same marking and deferral as the
+	// live path, otherwise this copy would create the room for a voicemail the filter keeps out.
+	vm, vmE164 := x.voicemailMark(fromBare, ids.Extras, body, "",
+		voicemailItem{MsgID: string(msgID), IDAttr: id, StanzaID: ids.stanzaIDBy(string(x.loginID)), OriginID: ids.OriginID, TS: ts})
+	if vm == nil {
+		x.addPortalIDForMAMCatchUp(string(portalKey.ID))
+		x.maybeTriggerBackfillOnNewPortal(ctx, portalKey)
+	}
 	zerolog.Ctx(context.Background()).Debug().
 		Str("from", fromBare).
 		Int("body_len", len(body)).
@@ -339,6 +345,10 @@ func (x *xmppClient) handleCarbonReceived(t xmlstream.TokenReadEncoder, outer *x
 		stanzaID:  ids.stanzaIDBy(string(x.loginID)),
 		originID:  ids.OriginID,
 		markable:  ids.Extras.Markable,
+
+		vm:         vm,
+		vmE164:     vmE164,
+		vmDeferred: vm != nil,
 	})
 	return nil
 }

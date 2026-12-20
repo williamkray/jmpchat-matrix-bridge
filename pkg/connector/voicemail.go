@@ -20,12 +20,20 @@ import (
 // second message with <subject>Voicemail Transcription</subject> and the text as body.
 //
 // The filtered-call record and every decision live in the sipcalls extension (sipcalls_voicemail.go);
-// this file is the call-free side: candidate detection on the live 1:1 path and the bridgev2 hooks.
-// Without an extension (default build) nothing here changes how a message is bridged.
+// this file is the call-free side: candidate detection and the bridgev2 hooks. Without an extension
+// (default build) nothing here changes how a message is bridged.
 //
-// MAM catch-up, on-view backfill and FetchMessages never bridge an archived body-less OOB message (they
-// skip items without a body and do not read OOB), so a dropped voicemail cannot come back through the
-// archive and only the live path needs the filter. Carbons are not filtered (spec).
+// Cheogram also sends the URL as body (OOB plus body = URL), so every non-live copy of a voicemail is a
+// normal text message to the bridge and is marked like the live one (voicemailMark): MAM catch-up and
+// on-view backfill (both can queue for a portal without a room: catch-up polls the number once it was
+// seen, the new-portal backfill runs while the room does not exist yet) and the carbon <received> path
+// (a voicemail delivered to another of our clients). The filter drops a copy of a voicemail it already
+// keeps out (reason duplicate). FetchMessages cannot create a portal (bridgev2 only calls it for a
+// portal with a room), so its copies are history of an existing chat. Carbon <sent> copies are ours.
+
+// vmReasonDuplicate is the filter reason for another copy (MAM, carbon, replay) of a voicemail that is
+// already kept out of chats: dropped without touching the notice or the record.
+const vmReasonDuplicate = "duplicate"
 
 const (
 	voicemailSubjectNew           = "New Voicemail"
@@ -43,17 +51,48 @@ type voicemailItem struct {
 	TS       time.Time
 }
 
-// voicemailCandidate reports whether a live 1:1 message looks like a JMP voicemail: subject (trimmed)
-// "New Voicemail", an OOB URL, no text (an empty body, or a body that only repeats the URL, as OOB
-// senders often add), no reaction, from a Cheogram 1:1 number JID. Returns the caller's E.164.
-func voicemailCandidate(fromBare string, subject *string, body, oobURL, reactionTarget string) (string, bool) {
-	if subject == nil || strings.TrimSpace(*subject) != voicemailSubjectNew || oobURL == "" || reactionTarget != "" {
-		return "", false
+// voicemailCandidate reports whether a 1:1 message looks like a JMP voicemail: subject (trimmed)
+// "New Voicemail", no reaction, from a Cheogram 1:1 number JID, and the audio URL either as OOB with no
+// other text (an empty body or one that repeats the URL) or, without OOB, as a body that is a bare
+// https URL. Cheogram sends the URL as body too, and the carbon and MAM parsers do not read OOB, so
+// those copies only have the body. Returns the caller's E.164 and the URL.
+func voicemailCandidate(fromBare string, subject *string, body, oobURL, reactionTarget string) (e164, voicemailURL string, ok bool) {
+	if subject == nil || strings.TrimSpace(*subject) != voicemailSubjectNew || reactionTarget != "" {
+		return "", "", false
 	}
-	if b := strings.TrimSpace(body); b != "" && b != oobURL {
-		return "", false
+	b := strings.TrimSpace(body)
+	switch {
+	case oobURL != "":
+		if b != "" && b != oobURL {
+			return "", "", false
+		}
+	case strings.HasPrefix(b, "https://") && !strings.ContainsAny(b, " \t\r\n"):
+		oobURL = b
+	default:
+		return "", "", false
 	}
-	return cheogramE164(fromBare)
+	e164, ok = cheogramE164(fromBare)
+	if !ok {
+		return "", "", false
+	}
+	return e164, oobURL, true
+}
+
+// voicemailMark returns the voicemail marker for a 1:1 copy of a message (live, carbon received, MAM
+// catch-up, on-view backfill), or nil. Every path that can queue a copy for a portal without a Matrix
+// room must mark it: an unmarked copy of a filtered voicemail would create the room (the filter's
+// duplicate check only sees marked events). Marked while calls are enabled, whatever the login's pref:
+// the decision (pref, record, duplicate) is made in the portal event loop. Memory only.
+func (x *xmppClient) voicemailMark(fromBare string, extras messageExtras, body, oobURL string, ids voicemailItem) (*voicemailItem, string) {
+	if extras.Encryption != "" || extras.Replace != "" || !x.voicemailSeamActive() {
+		return nil, ""
+	}
+	e164, u, ok := voicemailCandidate(fromBare, extras.Subject, body, oobURL, "")
+	if !ok {
+		return nil, ""
+	}
+	ids.URL = u
+	return &ids, e164
 }
 
 // transcriptionCandidate reports whether a live 1:1 message is a JMP voicemail transcription: subject
@@ -118,9 +157,14 @@ func (m *jabberRemoteMessage) filterVoicemailInLoop() bool {
 	}
 	span.End()
 	lg := m.x.logFor(ctx)
-	if filtered {
+	if filtered && reason == vmReasonDuplicate {
+		lg.Debug().Str("from", m.vmE164).Str("id", string(m.id)).Str("source", m.backfillSource).
+			Msg("Dropped another copy of a voicemail that is kept out of chats")
+	} else if filtered {
 		lg.Info().Str("from", m.vmE164).Str("id", string(m.id)).
 			Msg("Voicemail from a roster-filtered caller kept out of chats (linked in the blocked-call notice)")
+	}
+	if filtered {
 		m.vmFiltered = true
 		// Polled by MAM catch-up from now on (this session), so a transcription missed live is still found
 		// (queueMAMVoicemailPromote). Catch-up starts at the last 2 minutes, so no older texts are replayed.
@@ -129,10 +173,12 @@ func (m *jabberRemoteMessage) filterVoicemailInLoop() bool {
 		return true
 	}
 	lg.Debug().Str("from", m.vmE164).Str("reason", reason).Msg("Voicemail not filtered, bridging it normally")
-	// Deferred from the live path (they must not run for a filtered voicemail: the new-portal backfill
-	// would create the room from older archived texts, and catch-up would poll the number).
-	m.x.addPortalIDForMAMCatchUp(string(m.portalKey.ID))
-	m.x.maybeTriggerBackfillOnNewPortal(ctx, m.portalKey)
+	if m.vmDeferred {
+		// Deferred from the live/carbon path (they must not run for a filtered voicemail: the new-portal
+		// backfill would create the room from older archived texts, and catch-up would poll the number).
+		m.x.addPortalIDForMAMCatchUp(string(m.portalKey.ID))
+		m.x.maybeTriggerBackfillOnNewPortal(ctx, m.portalKey)
+	}
 	return false
 }
 

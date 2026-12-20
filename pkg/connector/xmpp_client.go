@@ -79,6 +79,8 @@ type xmppClient struct {
 	doublePuppetHook func() bool
 	bridgedHook      func(key networkid.PortalKey, id networkid.MessageID) bool
 	betweenHook      func(key networkid.PortalKey, start, end time.Time) ([]*database.Message, error)
+	// mamFetchHook (tests only) replaces the MAM query of fetchMAMItems.
+	mamFetchHook func(ctx context.Context, portalKey networkid.PortalKey, withJID string, start, end time.Time, max int) ([]mamResultItem, error)
 	// statusHook, when set (tests only), receives message statuses instead of the Matrix connector.
 	statusHook func(ms *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo)
 	// rejected dedupes rejection reports per Matrix event (xmpp_error_stanza.go).

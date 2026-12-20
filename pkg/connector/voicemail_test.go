@@ -23,6 +23,9 @@ func TestVoicemailCandidate(t *testing.T) {
 		{"voicemail", num, s("New Voicemail"), "", u, "", true},
 		{"body repeats the url", num, s("New Voicemail"), u, u, "", true},
 		{"subject with blanks", num, s(" New Voicemail\n"), "", u, "", true},
+		{"url as body only (carbon/MAM copy)", num, s("New Voicemail"), " " + u + "\n", "", "", true},
+		{"body text without oob", num, s("New Voicemail"), "call me " + u, "", "", false},
+		{"http body without oob", num, s("New Voicemail"), "http://jmp.chat/a.mp3", "", "", false},
 		{"no subject", num, nil, "", u, "", false},
 		{"other subject", num, s("new voicemail"), "", u, "", false},
 		{"transcription subject", num, s("Voicemail Transcription"), "", u, "", false},
@@ -35,9 +38,9 @@ func TestVoicemailCandidate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e164, ok := voicemailCandidate(tt.from, tt.subject, tt.body, tt.oob, tt.reaction)
-			if ok != tt.want || (ok && e164 != "+15559990000") {
-				t.Fatalf("got (%q, %v), want %v", e164, ok, tt.want)
+			e164, got, ok := voicemailCandidate(tt.from, tt.subject, tt.body, tt.oob, tt.reaction)
+			if ok != tt.want || (ok && (e164 != "+15559990000" || got != u)) {
+				t.Fatalf("got (%q, %q, %v), want %v", e164, got, ok, tt.want)
 			}
 		})
 	}
