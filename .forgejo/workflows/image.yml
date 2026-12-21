@@ -1,0 +1,121 @@
+# Builds the container image on git.mssj.me's `docker-build` runner and pushes it to the Forgejo registry:
+#   git.mssj.me/wreck/jmpchat-matrix-bridge
+#     v* tags:  vX.Y.Z, vX.Y and latest (vX.Y/latest skipped for pre-releases like v1.2.3-rc1)
+#     main:     edge and sha-<short>
+#     PRs:      build only, nothing pushed
+# The GitHub workflow (.github/workflows/release-image.yml, ghcr.io) keeps running on the GitHub mirror;
+# Forgejo only reads .forgejo/workflows.
+# Runner notes: jobs have no docker daemon or CLI. The build runs in a per-job buildkitd service
+# (it needs --oci-worker-no-process-sandbox inside the rootless runner), driven by the standalone buildx
+# binary. Pushes use the owner's REGISTRY_TOKEN secret (PAT, write:package); the job token can't push.
+# Third-party actions and binaries are pinned (version in the comment).
+name: Image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build, e.g. v0.16.1 (empty: build the selected branch)"
+        required: false
+
+concurrency:
+  group: image-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: git.mssj.me/${{ github.repository }}
+  REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  BUILDX_VERSION: v0.39.1
+  BUILDX_SHA256: 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
+
+jobs:
+  test:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # Same patched toolchain as the Dockerfile builder stage.
+          go-version: "1.27.3"
+      - name: Test
+        run: go test -tags goolm ./...
+
+  image:
+    needs: test
+    runs-on: docker-build
+    services:
+      buildkitd:
+        image: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+        cmd: ["--addr", "tcp://0.0.0.0:1234", "--oci-worker-no-process-sandbox"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+      - name: Release tag and push decision
+        id: ref
+        run: |
+          tag=""
+          case "$REF" in refs/tags/*) tag="${REF#refs/tags/}" ;; esac
+          if [ -n "$tag" ] && ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tag must look like v1.2.3 or v1.2.3-rc1, got $tag"; exit 1
+          fi
+          push=false
+          if [ "${{ github.event_name }}" != pull_request ] && { [ -n "$tag" ] || [ "$REF" = refs/heads/main ]; }; then push=true; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ steps.ref.outputs.tag }},enable=${{ steps.ref.outputs.tag != '' }}
+            type=semver,pattern=v{{major}}.{{minor}},value=${{ steps.ref.outputs.tag }},enable=${{ steps.ref.outputs.tag != '' && !contains(steps.ref.outputs.tag, '-') }}
+            type=raw,value=latest,enable=${{ steps.ref.outputs.tag != '' && !contains(steps.ref.outputs.tag, '-') }}
+            type=raw,value=edge,enable=${{ env.REF == 'refs/heads/main' }}
+            type=raw,value=sha-${{ steps.ref.outputs.short }},enable=${{ env.REF == 'refs/heads/main' }}
+            type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request' }}
+      - name: Set up buildx (remote buildkitd)
+        run: |
+          curl -fsSL -o /usr/local/bin/buildx "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-amd64"
+          echo "${BUILDX_SHA256}  /usr/local/bin/buildx" | sha256sum -c -
+          chmod +x /usr/local/bin/buildx
+          for i in $(seq 1 30); do timeout 2 bash -c '</dev/tcp/buildkitd/1234' 2>/dev/null && break; sleep 1; done
+          buildx create --name ci --driver remote tcp://buildkitd:1234 --use
+          buildx inspect --bootstrap
+      - name: Registry login
+        if: steps.ref.outputs.push == 'true'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          [ -n "$REGISTRY_TOKEN" ] || { echo "::error::REGISTRY_TOKEN secret missing"; exit 1; }
+          mkdir -p ~/.docker
+          printf '{"auths":{"git.mssj.me":{"auth":"%s"}}}' "$(printf '%s:%s' "${{ github.repository_owner }}" "$REGISTRY_TOKEN" | base64 -w0)" > ~/.docker/config.json
+      - name: Build${{ steps.ref.outputs.push == 'true' && ' and push' || '' }}
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          LABELS: ${{ steps.meta.outputs.labels }}
+          PUSH: ${{ steps.ref.outputs.push }}
+        run: |
+          args=()
+          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$TAGS"
+          while IFS= read -r l; do [ -n "$l" ] && args+=(--label "$l"); done <<< "$LABELS"
+          if [ "$PUSH" = true ]; then
+            args+=(--push --provenance=mode=max --sbom=true --cache-to "type=registry,ref=${IMAGE}:buildcache,mode=max")
+          fi
+          buildx build --progress=plain --platform linux/amd64 \
+            --cache-from "type=registry,ref=${IMAGE}:buildcache" \
+            --build-arg GIT_COMMIT=${{ steps.ref.outputs.commit }} \
+            --build-arg GIT_TAG=${{ steps.ref.outputs.tag || 'unknown' }} \
+            --build-arg GIT_REPOSITORY_URL=${{ github.server_url }}/${{ github.repository }} \
+            --build-arg BUILD_TIME=${{ steps.ref.outputs.time }} \
+            "${args[@]}" .
