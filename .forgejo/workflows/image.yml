@@ -5,8 +5,8 @@
 #     PRs:      build only, nothing pushed
 # The GitHub workflow (.github/workflows/release-image.yml, ghcr.io) keeps running on the GitHub mirror;
 # Forgejo only reads .forgejo/workflows.
-# Runner notes: jobs have no docker daemon or CLI. The build runs in a per-job buildkitd service
-# (it needs --oci-worker-no-process-sandbox inside the rootless runner), driven by the standalone buildx
+# Runner notes: jobs have no docker daemon or CLI. The build runs in a per-job rootless buildkitd service
+# (rootless image so `# syntax=` frontends work; --oci-worker-no-process-sandbox must be in cmd), driven by the standalone buildx
 # binary. Pushes use the owner's REGISTRY_TOKEN secret (PAT, write:package); the job token can't push.
 # Third-party actions and binaries are pinned (version in the comment).
 name: Image
@@ -51,7 +51,7 @@ jobs:
     runs-on: docker-build
     services:
       buildkitd:
-        image: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+        image: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
         cmd: ["--addr", "tcp://0.0.0.0:1234", "--oci-worker-no-process-sandbox"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,7 +86,7 @@ jobs:
             type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request' }}
       - name: Set up buildx (remote buildkitd)
         run: |
-          curl -fsSL -o /usr/local/bin/buildx "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-amd64"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/local/bin/buildx "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-amd64"
           echo "${BUILDX_SHA256}  /usr/local/bin/buildx" | sha256sum -c -
           chmod +x /usr/local/bin/buildx
           for i in $(seq 1 30); do timeout 2 bash -c '</dev/tcp/buildkitd/1234' 2>/dev/null && break; sleep 1; done
@@ -112,10 +112,16 @@ jobs:
           if [ "$PUSH" = true ]; then
             args+=(--push --provenance=mode=max --sbom=true --cache-to "type=registry,ref=${IMAGE}:buildcache,mode=max")
           fi
-          buildx build --progress=plain --platform linux/amd64 \
-            --cache-from "type=registry,ref=${IMAGE}:buildcache" \
-            --build-arg GIT_COMMIT=${{ steps.ref.outputs.commit }} \
-            --build-arg GIT_TAG=${{ steps.ref.outputs.tag || 'unknown' }} \
-            --build-arg GIT_REPOSITORY_URL=${{ github.server_url }}/${{ github.repository }} \
-            --build-arg BUILD_TIME=${{ steps.ref.outputs.time }} \
-            "${args[@]}" .
+          # One retry: Forgejo can 500 when the image push and the cache export upload the same new layer
+          # at the same moment (duplicate-key race); the second attempt finds the blob already stored.
+          for attempt in 1 2; do
+            buildx build --progress=plain --platform linux/amd64 \
+              --cache-from "type=registry,ref=${IMAGE}:buildcache" \
+              --build-arg GIT_COMMIT=${{ steps.ref.outputs.commit }} \
+              --build-arg GIT_TAG=${{ steps.ref.outputs.tag || 'unknown' }} \
+              --build-arg GIT_REPOSITORY_URL=${{ github.server_url }}/${{ github.repository }} \
+              --build-arg BUILD_TIME=${{ steps.ref.outputs.time }} \
+              "${args[@]}" . && exit 0
+            echo "::warning::build/push attempt $attempt failed"; sleep 10
+          done
+          exit 1
