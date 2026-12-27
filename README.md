@@ -1,3 +1,5 @@
+> **This project has moved.** Its home is now <https://git.mssj.me/wreck/jmpchat-matrix-bridge>. This GitHub repository is a mirror of that one; please go there for the latest code and releases.
+
 # jmpchat-matrix-bridge
 
 A Matrix <-> Jabber/XMPP puppeting bridge built for [JMP.chat](https://jmp.chat): SMS/MMS through Cheogram, SIP calls (to MatrixRTC), CardDAV contact import, and a Dialpad widget. It is also a regular Jabber/XMPP puppeting bridge (DMs, MUCs, media, reactions, replies, carbons, MAM backfill); the Cheogram, SIP and CardDAV features are optional extras you can ignore. Use your Matrix account to send and receive messages with Jabber users, with double-puppet support. PM handling is much more thorough than multi-user chat (MUC) capabilities. Not affiliated with the mautrix project; built on the mautrix-go bridgev2 library.
